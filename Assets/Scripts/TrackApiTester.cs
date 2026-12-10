@@ -5,9 +5,15 @@ public class TrackApiTester : MonoBehaviour
 {
     [SerializeField] private TrackApiClient apiClient;
     [SerializeField] private string testAudioPath = @"C:\path\to\test.mp3";
+    [SerializeField] private bool runOnStart = false;
 
     private void Start()
     {
+        if (!runOnStart)
+        {
+            return;
+        }
+
         if (apiClient == null)
             apiClient = GetComponent<TrackApiClient>();
 

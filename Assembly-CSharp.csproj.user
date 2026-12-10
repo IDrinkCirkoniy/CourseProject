@@ -8,5 +8,20 @@
     <Compile Update="Assets\Scripts\TrackApiClient.cs">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Update="Assets\Scripts\UI\TracksMenuUI.cs">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Update="Assets\Scripts\UI\TrackItemUI.cs">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Update="Assets\Scripts\UI\SettingsMenuUI.cs">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Update="Assets\Scripts\UI\UIManager.cs">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Update="Assets\Scripts\UI\LoginMenuUI.cs">
+      <SubType>Code</SubType>
+    </Compile>
   </ItemGroup>
 </Project>
