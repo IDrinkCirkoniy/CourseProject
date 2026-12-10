@@ -108,9 +108,7 @@ public static class RhythmSortBuildPipeline
         }
 
         string fullOutputPath = Path.GetFullPath(locationPathName);
-        string outputDir = target == BuildTarget.StandaloneOSX
-            ? fullOutputPath
-            : Path.GetDirectoryName(fullOutputPath);
+        string outputDir = Path.GetDirectoryName(fullOutputPath);
 
         if (!string.IsNullOrEmpty(outputDir))
         {
@@ -138,6 +136,12 @@ public static class RhythmSortBuildPipeline
         if (report.summary.result != BuildResult.Succeeded)
         {
             Debug.LogError($"RhythmSortBuildPipeline: сборка {label} завершилась с ошибкой ({report.summary.result}).");
+            return;
+        }
+
+        if (target == BuildTarget.StandaloneOSX && !File.Exists(Path.Combine(fullOutputPath, "Contents", "Info.plist")))
+        {
+            Debug.LogError("RhythmSortBuildPipeline: Unity не создал Contents/Info.plist внутри UtilCat.app. Проверьте, что модуль Mac Build Support установлен полностью.");
             return;
         }
 

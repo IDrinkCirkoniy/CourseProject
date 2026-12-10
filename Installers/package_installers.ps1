@@ -36,14 +36,16 @@ if (Test-Path (Join-Path $winBuildDir "UtilCat.exe")) {
 }
 
 # 2. macOS
-if (Test-Path $macBuildApp) {
+$macInfoPlist = Join-Path $macBuildApp "Contents\Info.plist"
+$macExeDir = Join-Path $macBuildApp "Contents\MacOS"
+if ((Test-Path $macInfoPlist) -and (Test-Path $macExeDir)) {
     $macZip = Join-Path $outDir "UtilCat_macOS.zip"
     if (Test-Path $macZip) { Remove-Item $macZip -Force }
     Write-Host "[macOS] Упаковываю UtilCat.app в $macZip..." -ForegroundColor Green
     Compress-Archive -Path $macBuildApp -DestinationPath $macZip -CompressionLevel Optimal
-    Write-Host "[macOS] Для создания .dmg перенесите проект/билд на Mac и запустите Installers/macOS/create_dmg.sh" -ForegroundColor DarkGray
+    Write-Host "[macOS] Для создания .dmg перенесите билд на Mac и запустите Installers/macOS/create_dmg.sh" -ForegroundColor DarkGray
 } else {
-    Write-Host "[macOS] Билд Builds\macOS\UtilCat.app не найден. Установите Mac Build Support в Unity Hub и соберите в Unity: Tools -> RhythmSort -> Build -> Build macOS (Universal)." -ForegroundColor Yellow
+    Write-Host "[macOS] Полноценный билд Builds\macOS\UtilCat.app не найден (отсутствует Contents\Info.plist / Contents\MacOS). Установите Mac Build Support в Unity Hub и соберите в Unity: Tools -> RhythmSort -> Build -> Build macOS." -ForegroundColor Yellow
 }
 
 Write-Host "Готово. Результаты в папке: $outDir" -ForegroundColor Cyan
