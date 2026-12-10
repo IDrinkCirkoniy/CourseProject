@@ -230,7 +230,13 @@ public static class RhythmSortBuildPipeline
 
     private static void EnsurePsxShadersIncluded()
     {
-        string[] shaderNames = { "PostEffect/Pixelation", "PostEffect/Dithering" };
+        string[] shaderNames =
+        {
+            "PostEffect/Pixelation",
+            "PostEffect/Dithering",
+            "TextMeshPro/Mobile/Distance Field - Overlay",
+            "TextMeshPro/Distance Field Overlay"
+        };
         UnityEngine.Object[] graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
         if (graphicsAssets == null || graphicsAssets.Length == 0)
         {

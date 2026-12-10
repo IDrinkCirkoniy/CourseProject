@@ -103,6 +103,7 @@ public class VfxManager : MonoBehaviour
         {
             mat.shader = overlayShader;
         }
+        mat.renderQueue = 4000;
 
         mat.name = $"FloatingJudgement_{judgement}";
         mat.EnableKeyword("OUTLINE_ON");
@@ -155,7 +156,7 @@ public class VfxManager : MonoBehaviour
             SpawnPooledParticle(prefab, worldPosition);
         }
 
-        SpawnFloatingJudgement(worldPosition + new Vector3(0.35f, 1.85f, -0.45f), judgement);
+        SpawnFloatingJudgement(worldPosition + new Vector3(0.70f, 1.95f, -0.90f), judgement);
     }
 
     public void SpawnMissEffect(Vector3 worldPosition)
@@ -165,7 +166,7 @@ public class VfxManager : MonoBehaviour
             SpawnPooledParticle(missVfxPrefab, worldPosition);
         }
 
-        SpawnFloatingJudgement(worldPosition + new Vector3(0.35f, 1.85f, -0.45f), HitJudgement.Miss);
+        SpawnFloatingJudgement(worldPosition + new Vector3(0.70f, 1.95f, -0.90f), HitJudgement.Miss);
     }
 
     public void SpawnFloatingJudgement(Vector3 worldPosition, HitJudgement judgement)
