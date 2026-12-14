@@ -1,51 +1,98 @@
 ﻿$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$rootDir = Resolve-Path (Join-Path $scriptDir "..")
+$projectRoot = Split-Path -Parent $scriptDir
 $outDir = Join-Path $scriptDir "Output"
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
-$winBuildDir = Join-Path $rootDir "Builds\Windows"
-$macBuildApp = Join-Path $rootDir "Builds\macOS\UtilCat.app"
-$issPath = Join-Path $scriptDir "Windows\UtilCat_Installer.iss"
+Write-Host "=== Упаковка установщиков УтильКот ==="
 
-Write-Host "=== Упаковка установщиков УтильКот ===" -ForegroundColor Cyan
+function New-CleanZipFromFolder {
+    param(
+        [string]$SourceDir,
+        [string]$ZipPath,
+        [string[]]$ExcludeDirNames = @()
+    )
+
+    if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+    $fs = [System.IO.File]::Create($ZipPath)
+    $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $basePath = (Resolve-Path $SourceDir).Path.TrimEnd('\') + '\'
+        $files = Get-ChildItem -Path $SourceDir -Recurse -File
+        foreach ($f in $files) {
+            $rel = $f.FullName.Substring($basePath.Length)
+            $skip = $false
+            foreach ($ex in $ExcludeDirNames) {
+                if ($rel.StartsWith("$ex\", [System.StringComparison]::OrdinalIgnoreCase) -or
+                    $rel.IndexOf("\$ex\", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    $skip = $true
+                    break
+                }
+            }
+            if ($skip) { continue }
+
+            $entryName = $rel.Replace('\', '/')
+            $entry = $zip.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+            $es = $entry.Open()
+            try {
+                $srcStream = [System.IO.File]::OpenRead($f.FullName)
+                try {
+                    $srcStream.CopyTo($es)
+                } finally {
+                    $srcStream.Dispose()
+                }
+            } finally {
+                $es.Dispose()
+            }
+        }
+    } finally {
+        $zip.Dispose()
+        $fs.Dispose()
+    }
+}
 
 # 1. Windows
-if (Test-Path (Join-Path $winBuildDir "UtilCat.exe")) {
-    $iscc = Get-Command "iscc.exe" -ErrorAction SilentlyContinue
-    if (-not $iscc) {
-        $defaultIscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-        if (Test-Path $defaultIscc) {
-            $iscc = Get-Item $defaultIscc
-        }
-    }
+$winBuildDir = Join-Path $projectRoot "Builds\Windows"
+$winExe = Join-Path $winBuildDir "UtilCat.exe"
+if (Test-Path $winExe) {
+    $winZip = Join-Path $outDir "UtilCat_Windows_Portable.zip"
+    Write-Host "[Windows] Упаковываю переносимый архив $winZip..."
+    New-CleanZipFromFolder -SourceDir $winBuildDir -ZipPath $winZip -ExcludeDirNames @(
+        "UtilCat_BackUpThisFolder_ButDontShipItWithYourGame",
+        "UtilCat_BurstDebugInformation_DoNotShip"
+    )
+    $sizeMb = [Math]::Round((Get-Item $winZip).Length / 1MB, 1)
+    Write-Host "[Windows] Готово: $winZip ($sizeMb MB)"
 
-    if ($iscc) {
-        Write-Host "[Windows] Найден Inno Setup, собираю UtilCat_Setup_Win64.exe..." -ForegroundColor Green
-        & $iscc.Source $issPath
-    } else {
-        $winZip = Join-Path $outDir "UtilCat_Windows_Portable.zip"
-        if (Test-Path $winZip) { Remove-Item $winZip -Force }
-        Write-Host "[Windows] Inno Setup не найден, упаковываю переносимый архив $winZip..." -ForegroundColor Yellow
-        Compress-Archive -Path "$winBuildDir\*" -DestinationPath $winZip -CompressionLevel Optimal
-        Write-Host "Для создания .exe-установщика установите Inno Setup 6 (https://jrsoftware.org/isdl.php) и перезапустите скрипт." -ForegroundColor DarkGray
+    # Если установлен Inno Setup 6, дополнительно собираем .exe-установщик
+    $issFile = Join-Path $scriptDir "Windows\UtilCat_Installer.iss"
+    $isccCandidates = @(
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+    )
+    $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($iscc -and (Test-Path $issFile)) {
+        Write-Host "[Windows] Найден Inno Setup, собираю UtilCat_Setup_Win64.exe..."
+        & $iscc $issFile
     }
 } else {
-    Write-Host "[Windows] Билд Builds\Windows\UtilCat.exe не найден. Соберите в Unity: Tools -> RhythmSort -> Build -> Build Windows (Win64)." -ForegroundColor Yellow
+    Write-Host "[Windows] Билд $winExe не найден. Сначала соберите Windows в Unity."
 }
 
 # 2. macOS
-$macInfoPlist = Join-Path $macBuildApp "Contents\Info.plist"
-$macExeDir = Join-Path $macBuildApp "Contents\MacOS"
-if ((Test-Path $macInfoPlist) -and (Test-Path $macExeDir)) {
+$macAppDir = Join-Path $projectRoot "Builds\macOS\UtilCat.app"
+$macPlist = Join-Path $macAppDir "Contents\Info.plist"
+if (Test-Path $macPlist) {
     $macZip = Join-Path $outDir "UtilCat_macOS.zip"
-    if (Test-Path $macZip) { Remove-Item $macZip -Force }
-    Write-Host "[macOS] Упаковываю UtilCat.app в $macZip..." -ForegroundColor Green
-    Compress-Archive -Path $macBuildApp -DestinationPath $macZip -CompressionLevel Optimal
-    Write-Host "[macOS] Для создания .dmg перенесите билд на Mac и запустите Installers/macOS/create_dmg.sh" -ForegroundColor DarkGray
+    Write-Host "[macOS] Упаковываю $macZip..."
+    New-CleanZipFromFolder -SourceDir (Join-Path $projectRoot "Builds\macOS") -ZipPath $macZip
+    $macSizeMb = [Math]::Round((Get-Item $macZip).Length / 1MB, 1)
+    Write-Host "[macOS] Готово: $macZip ($macSizeMb MB)"
 } else {
-    Write-Host "[macOS] Полноценный билд Builds\macOS\UtilCat.app не найден (отсутствует Contents\Info.plist / Contents\MacOS). Установите Mac Build Support в Unity Hub и соберите в Unity: Tools -> RhythmSort -> Build -> Build macOS." -ForegroundColor Yellow
+    Write-Host "[macOS] Полный билд Builds\macOS\UtilCat.app не найден — пропущено."
 }
 
-Write-Host "Готово. Результаты в папке: $outDir" -ForegroundColor Cyan
+Write-Host "Готово. Результаты в папке: $outDir"

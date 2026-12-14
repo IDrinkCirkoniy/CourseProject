@@ -147,6 +147,7 @@ public static class RhythmSortBuildPipeline
 
         CopyApiToBuild(target, fullOutputPath, useSqlite);
         Debug.Log($"RhythmSortBuildPipeline: сборка {label} успешно завершена -> {fullOutputPath}");
+        PackageInstallers();
     }
 
     private static string[] GetEnabledScenes()
