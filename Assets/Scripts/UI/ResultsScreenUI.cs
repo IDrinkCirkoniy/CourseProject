@@ -123,7 +123,9 @@ public class ResultsScreenUI : MonoBehaviour
             () =>
             {
                 submitStatusText.color = UIStyleHelper.AccentGreen;
-                submitStatusText.text = "Результат успешно сохранён в таблицу лидеров!";
+                submitStatusText.text = apiClient.IsUsingLocalSqlite
+                    ? "Результат сохранён в локальную БД SQLite (таблица лидеров обновлена)!"
+                    : "Результат успешно сохранён в таблицу лидеров!";
             },
             err =>
             {

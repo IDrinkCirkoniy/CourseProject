@@ -135,11 +135,12 @@ public class TracksMenuUI : MonoBehaviour
 
         if (roleBadgeText != null)
         {
+            string modeSuffix = apiClient.IsUsingLocalSqlite ? " [SQLite]" : "";
             string roleLabel = apiClient.CurrentRole switch
             {
-                "Admin" => $"Администратор: {apiClient.CurrentUsername}",
-                "Creator" => $"Создатель: {apiClient.CurrentUsername}",
-                _ => "Гость (оффлайн / игра)"
+                "Admin" => $"Администратор: {apiClient.CurrentUsername}{modeSuffix}",
+                "Creator" => $"Создатель: {apiClient.CurrentUsername}{modeSuffix}",
+                _ => apiClient.IsUsingLocalSqlite ? "Гость [SQLite]" : "Гость (оффлайн / игра)"
             };
             roleBadgeText.text = roleLabel;
         }
@@ -158,15 +159,17 @@ public class TracksMenuUI : MonoBehaviour
             {
                 isBusy = false;
                 SetInteractable(true);
+                UpdateRoleUI();
 
                 allTracks.Clear();
                 if (tracks != null) allTracks.AddRange(tracks);
 
+                string sourcePrefix = apiClient.IsUsingLocalSqlite ? "Локальная БД SQLite — " : "";
                 SetStatus(
                     allTracks.Count == 0
-                        ? "На сервере пока нет треков. Загрузите трек или запустите Демо."
-                        : $"Доступно треков: {allTracks.Count}",
-                    UIStyleHelper.TextPrimary
+                        ? $"{sourcePrefix}треков пока нет. Загрузите трек или запустите Демо."
+                        : $"{sourcePrefix}доступно треков: {allTracks.Count}",
+                    apiClient.IsUsingLocalSqlite ? UIStyleHelper.AccentCyan : UIStyleHelper.TextPrimary
                 );
 
                 RebuildFilteredList();
@@ -301,6 +304,14 @@ public class TracksMenuUI : MonoBehaviour
             clip => StartCoroutine(LoadBeatmapAndLaunch(track, clip)),
             err =>
             {
+                if (demoClip != null &&
+                    !string.IsNullOrEmpty(track.audioUrl) &&
+                    track.audioUrl.IndexOf("TypeLondon", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    StartCoroutine(LoadBeatmapAndLaunch(track, demoClip));
+                    return;
+                }
+
                 isBusy = false;
                 SetInteractable(true);
                 SetStatus($"Не удалось загрузить аудио: {err}", UIStyleHelper.AccentRed);

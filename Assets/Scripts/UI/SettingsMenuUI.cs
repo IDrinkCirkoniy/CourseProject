@@ -94,7 +94,15 @@ public class SettingsMenuUI : MonoBehaviour
 
         if (infoText != null)
         {
-            infoText.text = "";
+            infoText.color = UIStyleHelper.TextSecondary;
+            if (apiClient != null && (apiClient.ForceLocalSqliteMode || apiClient.IsUsingLocalSqlite))
+            {
+                infoText.text = $"Активна локальная БД SQLite: {LocalSqliteDatabaseService.DatabasePath}";
+            }
+            else
+            {
+                infoText.text = $"Автопереход на SQLite включён (введите «sqlite» в поле API для прямого режима). БД: {LocalSqliteDatabaseService.DatabasePath}";
+            }
         }
     }
 
@@ -240,7 +248,9 @@ public class SettingsMenuUI : MonoBehaviour
         if (infoText != null)
         {
             infoText.color = UIStyleHelper.AccentGreen;
-            infoText.text = "Настройки сохранены!";
+            infoText.text = apiClient != null && apiClient.ForceLocalSqliteMode
+                ? $"Включён прямой режим локальной БД SQLite! ({LocalSqliteDatabaseService.DatabasePath})"
+                : "Настройки сохранены!";
         }
     }
 

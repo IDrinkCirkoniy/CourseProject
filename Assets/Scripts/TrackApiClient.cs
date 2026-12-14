@@ -104,9 +104,12 @@ public class LeaderboardResponseDto
 public class TrackApiClient : MonoBehaviour
 {
     private const string PrefAuthTokenKey = "AuthJwtToken";
+    private const string PrefForceLocalSqliteKey = "ForceLocalSqliteMode";
+    private const string PrefEnableSqliteFallbackKey = "EnableLocalSqliteFallback";
 
     [Header("Подключение к API")]
     [SerializeField] private string baseUrl = "http://localhost:5026";
+    [SerializeField] private bool enableLocalSqliteFallback = true;
 
     [Header("Текущий пользователь и роль")]
     [SerializeField] private string currentUserId = "";
@@ -119,7 +122,87 @@ public class TrackApiClient : MonoBehaviour
     public string CurrentUsername => currentUsername;
     public string CurrentRole => currentRole;
     public string AuthToken => authToken;
+    public bool IsUsingLocalSqlite { get; private set; }
+    public string LocalSqliteDatabasePath => LocalSqliteDatabaseService.DatabasePath;
+
+    public bool EnableLocalSqliteFallback
+    {
+        get => enableLocalSqliteFallback && PlayerPrefs.GetInt(PrefEnableSqliteFallbackKey, 1) == 1;
+        set
+        {
+            enableLocalSqliteFallback = value;
+            PlayerPrefs.SetInt(PrefEnableSqliteFallbackKey, value ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+    }
+
+    public bool ForceLocalSqliteMode
+    {
+        get => PlayerPrefs.GetInt(PrefForceLocalSqliteKey, 0) == 1 ||
+               IsSqliteUrlKeyword(baseUrl);
+        set
+        {
+            PlayerPrefs.SetInt(PrefForceLocalSqliteKey, value ? 1 : 0);
+            PlayerPrefs.Save();
+            if (value)
+            {
+                IsUsingLocalSqlite = true;
+            }
+        }
+    }
+
     public bool IsAuthenticated => !string.IsNullOrWhiteSpace(authToken) && currentRole != "Guest";
+
+    private void Awake()
+    {
+        string savedUrl = PlayerPrefs.GetString("ApiUrl", baseUrl);
+        if (!string.IsNullOrWhiteSpace(savedUrl))
+        {
+            baseUrl = savedUrl.Trim();
+        }
+
+        if (ForceLocalSqliteMode)
+        {
+            IsUsingLocalSqlite = true;
+        }
+    }
+
+    private static bool IsSqliteUrlKeyword(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return false;
+        }
+
+        string trimmed = url.Trim();
+        return string.Equals(trimmed, "sqlite", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "local", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool ShouldUseLocalSqliteDirectly()
+    {
+        return ForceLocalSqliteMode ||
+               (IsUsingLocalSqlite && LocalSqliteDatabaseService.IsLocalToken(authToken));
+    }
+
+    private bool ShouldFallbackToSqlite(UnityWebRequest req)
+    {
+        if (!EnableLocalSqliteFallback || req == null)
+        {
+            return false;
+        }
+
+        return req.result == UnityWebRequest.Result.ConnectionError || req.responseCode == 0;
+    }
+
+    private void ActivateLocalSqliteMode(string reason)
+    {
+        if (!IsUsingLocalSqlite)
+        {
+            Debug.LogWarning($"TrackApiClient: API недоступен ({reason}). Переключение на локальную БД SQLite -> {LocalSqliteDatabaseService.DatabasePath}");
+        }
+        IsUsingLocalSqlite = true;
+    }
 
     public bool CanCreateTrack =>
         IsAuthenticated && (currentRole == "Creator" || currentRole == "Admin");
@@ -150,6 +233,9 @@ public class TrackApiClient : MonoBehaviour
         if (!string.IsNullOrWhiteSpace(newBaseUrl))
         {
             baseUrl = newBaseUrl.Trim();
+            bool forceSqlite = IsSqliteUrlKeyword(baseUrl);
+            ForceLocalSqliteMode = forceSqlite;
+            IsUsingLocalSqlite = forceSqlite;
         }
     }
 
@@ -201,6 +287,12 @@ public class TrackApiClient : MonoBehaviour
         Action<AuthResponseDto> onSuccess,
         Action<string> onError)
     {
+        if (ForceLocalSqliteMode)
+        {
+            HandleLocalRegister(username, password, persistToken, onSuccess, onError);
+            yield break;
+        }
+
         string json = JsonUtility.ToJson(new AuthCredentialsPayload
         {
             username = username,
@@ -208,21 +300,48 @@ public class TrackApiClient : MonoBehaviour
         });
 
         string url = $"{baseUrl.TrimEnd('/')}/api/auth/register";
-        using UnityWebRequest req = CreateJsonRequest(url, UnityWebRequest.kHttpVerbPOST, json, 6);
+        using UnityWebRequest req = CreateJsonRequest(url, UnityWebRequest.kHttpVerbPOST, json, 3);
         yield return req.SendWebRequest();
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                HandleLocalRegister(username, password, persistToken, onSuccess, onError);
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         AuthResponseDto resp = JsonUtility.FromJson<AuthResponseDto>(req.downloadHandler?.text);
         if (resp != null && !string.IsNullOrWhiteSpace(resp.token))
         {
             SetAuthSession(resp.token, resp.user, persistToken);
         }
         onSuccess?.Invoke(resp);
+    }
+
+    private void HandleLocalRegister(
+        string username,
+        string password,
+        bool persistToken,
+        Action<AuthResponseDto> onSuccess,
+        Action<string> onError)
+    {
+        if (LocalSqliteDatabaseService.Register(username, password, out AuthResponseDto resp, out string err))
+        {
+            IsUsingLocalSqlite = true;
+            SetAuthSession(resp.token, resp.user, persistToken);
+            onSuccess?.Invoke(resp);
+        }
+        else
+        {
+            onError?.Invoke(err);
+        }
     }
 
     public IEnumerator Login(
@@ -232,6 +351,12 @@ public class TrackApiClient : MonoBehaviour
         Action<AuthResponseDto> onSuccess,
         Action<string> onError)
     {
+        if (ForceLocalSqliteMode)
+        {
+            HandleLocalLogin(username, password, persistToken, onSuccess, onError);
+            yield break;
+        }
+
         string json = JsonUtility.ToJson(new AuthCredentialsPayload
         {
             username = username,
@@ -239,15 +364,23 @@ public class TrackApiClient : MonoBehaviour
         });
 
         string url = $"{baseUrl.TrimEnd('/')}/api/auth/login";
-        using UnityWebRequest req = CreateJsonRequest(url, UnityWebRequest.kHttpVerbPOST, json, 6);
+        using UnityWebRequest req = CreateJsonRequest(url, UnityWebRequest.kHttpVerbPOST, json, 3);
         yield return req.SendWebRequest();
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                HandleLocalLogin(username, password, persistToken, onSuccess, onError);
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         AuthResponseDto resp = JsonUtility.FromJson<AuthResponseDto>(req.downloadHandler?.text);
         if (resp != null && !string.IsNullOrWhiteSpace(resp.token))
         {
@@ -256,11 +389,45 @@ public class TrackApiClient : MonoBehaviour
         onSuccess?.Invoke(resp);
     }
 
+    private void HandleLocalLogin(
+        string username,
+        string password,
+        bool persistToken,
+        Action<AuthResponseDto> onSuccess,
+        Action<string> onError)
+    {
+        if (LocalSqliteDatabaseService.Login(username, password, out AuthResponseDto resp, out string err))
+        {
+            IsUsingLocalSqlite = true;
+            SetAuthSession(resp.token, resp.user, persistToken);
+            onSuccess?.Invoke(resp);
+        }
+        else
+        {
+            onError?.Invoke(err);
+        }
+    }
+
     public IEnumerator GetCurrentUser(
         string tokenToVerify,
         Action<UserProfileDto> onSuccess,
         Action<string> onError)
     {
+        if (ForceLocalSqliteMode || LocalSqliteDatabaseService.IsLocalToken(tokenToVerify))
+        {
+            if (LocalSqliteDatabaseService.GetCurrentUser(tokenToVerify, out UserProfileDto localProfile, out string err))
+            {
+                IsUsingLocalSqlite = true;
+                SetAuthSession(tokenToVerify, localProfile, false);
+                onSuccess?.Invoke(localProfile);
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string url = $"{baseUrl.TrimEnd('/')}/api/auth/me";
         using UnityWebRequest req = UnityWebRequest.Get(url);
         req.timeout = 2; // Короткий таймаут, чтобы не задерживать старт при выключенном API
@@ -277,6 +444,7 @@ public class TrackApiClient : MonoBehaviour
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         UserProfileDto profile = JsonUtility.FromJson<UserProfileDto>(req.downloadHandler?.text);
         if (profile != null)
         {
@@ -289,21 +457,49 @@ public class TrackApiClient : MonoBehaviour
 
     public IEnumerator GetTracks(Action<TrackDto[]> onSuccess, Action<string> onError)
     {
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            HandleLocalGetTracks(onSuccess, onError);
+            yield break;
+        }
+
         string url = $"{baseUrl.TrimEnd('/')}/api/tracks";
         using UnityWebRequest req = UnityWebRequest.Get(url);
-        req.timeout = 3; // Короткий таймаут для быстрого фолбэка на кэш/демо
+        req.timeout = 3; // Короткий таймаут для быстрого фолбэка на SQLite/кэш
         AttachAuthHeader(req);
         yield return req.SendWebRequest();
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                HandleLocalGetTracks(onSuccess, onError);
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         TrackDto[] tracks = ParseTracksJson(req.downloadHandler?.text);
         OfflineCacheService.SaveTracksCatalogCache(tracks);
         onSuccess?.Invoke(tracks);
+    }
+
+    private void HandleLocalGetTracks(Action<TrackDto[]> onSuccess, Action<string> onError)
+    {
+        if (LocalSqliteDatabaseService.GetTracks(out TrackDto[] tracks, out string err))
+        {
+            IsUsingLocalSqlite = true;
+            OfflineCacheService.SaveTracksCatalogCache(tracks);
+            onSuccess?.Invoke(tracks);
+        }
+        else
+        {
+            onError?.Invoke(err);
+        }
     }
 
     public IEnumerator UploadTrack(
@@ -338,6 +534,12 @@ public class TrackApiClient : MonoBehaviour
             yield break;
         }
 
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            HandleLocalUploadTrack(localAudioPath, title, artist, bpm, durationSeconds, onSuccess, onError);
+            yield break;
+        }
+
         byte[] audioBytes = File.ReadAllBytes(localAudioPath);
         string fileName = Path.GetFileName(localAudioPath);
 
@@ -352,17 +554,49 @@ public class TrackApiClient : MonoBehaviour
 
         string url = $"{baseUrl.TrimEnd('/')}/api/tracks";
         using UnityWebRequest req = UnityWebRequest.Post(url, form);
+        req.timeout = 8;
         AttachAuthHeader(req);
         yield return req.SendWebRequest();
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                HandleLocalUploadTrack(localAudioPath, title, artist, bpm, durationSeconds, onSuccess, onError);
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         TrackDto created = JsonUtility.FromJson<TrackDto>(req.downloadHandler?.text);
         onSuccess?.Invoke(created);
+    }
+
+    private void HandleLocalUploadTrack(
+        string localAudioPath,
+        string title,
+        string artist,
+        float bpm,
+        float durationSeconds,
+        Action<TrackDto> onSuccess,
+        Action<string> onError)
+    {
+        if (LocalSqliteDatabaseService.UploadTrack(
+            localAudioPath, title, artist, bpm, durationSeconds,
+            currentUserId, currentUsername, currentRole,
+            out TrackDto created, out string err))
+        {
+            IsUsingLocalSqlite = true;
+            onSuccess?.Invoke(created);
+        }
+        else
+        {
+            onError?.Invoke(err);
+        }
     }
 
     public IEnumerator UpdateTrack(
@@ -373,6 +607,19 @@ public class TrackApiClient : MonoBehaviour
         Action onSuccess,
         Action<string> onError)
     {
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            if (LocalSqliteDatabaseService.UpdateTrack(trackId, title, artist, bpm, currentUserId, currentRole, out string err))
+            {
+                onSuccess?.Invoke();
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string json = JsonUtility.ToJson(new UpdateTrackPayload
         {
             title = title,
@@ -387,10 +634,25 @@ public class TrackApiClient : MonoBehaviour
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                if (LocalSqliteDatabaseService.UpdateTrack(trackId, title, artist, bpm, currentUserId, currentRole, out string err))
+                {
+                    onSuccess?.Invoke();
+                }
+                else
+                {
+                    onError?.Invoke(err);
+                }
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         onSuccess?.Invoke();
     }
 
@@ -399,6 +661,19 @@ public class TrackApiClient : MonoBehaviour
         Action onSuccess,
         Action<string> onError)
     {
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            if (LocalSqliteDatabaseService.DeleteTrack(trackId, currentUserId, currentRole, out string err))
+            {
+                onSuccess?.Invoke();
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string url = $"{baseUrl.TrimEnd('/')}/api/tracks/{trackId}";
         using UnityWebRequest req = UnityWebRequest.Delete(url);
         req.timeout = 8;
@@ -407,10 +682,25 @@ public class TrackApiClient : MonoBehaviour
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                if (LocalSqliteDatabaseService.DeleteTrack(trackId, currentUserId, currentRole, out string err))
+                {
+                    onSuccess?.Invoke();
+                }
+                else
+                {
+                    onError?.Invoke(err);
+                }
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         onSuccess?.Invoke();
     }
 
@@ -436,6 +726,25 @@ public class TrackApiClient : MonoBehaviour
             yield break;
         }
 
+        // Проверяем локальный файл напрямую (для загруженных в локальную SQLite и встроенных треков)
+        string localResolvedPath = TryResolveLocalAudioFile(audioUrl);
+        if (!string.IsNullOrEmpty(localResolvedPath))
+        {
+            string localUri = new Uri(localResolvedPath).AbsoluteUri;
+            using UnityWebRequest localFileReq = UnityWebRequestMultimedia.GetAudioClip(localUri, audioType);
+            yield return localFileReq.SendWebRequest();
+
+            if (localFileReq.result == UnityWebRequest.Result.Success)
+            {
+                AudioClip localClip = DownloadHandlerAudioClip.GetContent(localFileReq);
+                if (localClip != null)
+                {
+                    onSuccess?.Invoke(localClip);
+                    yield break;
+                }
+            }
+        }
+
         // Проверяем локальный кэш
         if (track != null)
         {
@@ -456,6 +765,12 @@ public class TrackApiClient : MonoBehaviour
                     }
                 }
             }
+        }
+
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            onError?.Invoke($"Локальный аудиофайл не найден: {audioUrl}");
+            yield break;
         }
 
         string trimmedBase = baseUrl.TrimEnd('/');
@@ -512,6 +827,19 @@ public class TrackApiClient : MonoBehaviour
         Action<BeatmapDto[]> onSuccess,
         Action<string> onError)
     {
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            if (LocalSqliteDatabaseService.GetBeatmaps(trackId, out BeatmapDto[] localMaps, out string err))
+            {
+                onSuccess?.Invoke(localMaps);
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string url = $"{baseUrl.TrimEnd('/')}/api/beatmaps?trackId={trackId}";
         using UnityWebRequest req = UnityWebRequest.Get(url);
         req.timeout = 4;
@@ -520,10 +848,25 @@ public class TrackApiClient : MonoBehaviour
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                if (LocalSqliteDatabaseService.GetBeatmaps(trackId, out BeatmapDto[] localMaps, out string err))
+                {
+                    onSuccess?.Invoke(localMaps);
+                }
+                else
+                {
+                    onError?.Invoke(err);
+                }
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         string raw = req.downloadHandler?.text ?? "";
         BeatmapListResponse resp = JsonUtility.FromJson<BeatmapListResponse>(raw);
         onSuccess?.Invoke(resp != null && resp.items != null ? resp.items : Array.Empty<BeatmapDto>());
@@ -542,6 +885,19 @@ public class TrackApiClient : MonoBehaviour
             yield break;
         }
 
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            if (LocalSqliteDatabaseService.CreateBeatmap(trackId, difficulty, spawnDataJson, currentUserId, currentRole, out BeatmapDto localCreated, out string err))
+            {
+                onSuccess?.Invoke(localCreated);
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string json = JsonUtility.ToJson(new CreateBeatmapPayload
         {
             trackId = trackId,
@@ -556,10 +912,25 @@ public class TrackApiClient : MonoBehaviour
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                if (LocalSqliteDatabaseService.CreateBeatmap(trackId, difficulty, spawnDataJson, currentUserId, currentRole, out BeatmapDto localCreated, out string err))
+                {
+                    onSuccess?.Invoke(localCreated);
+                }
+                else
+                {
+                    onError?.Invoke(err);
+                }
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         onSuccess?.Invoke(JsonUtility.FromJson<BeatmapDto>(req.downloadHandler?.text));
     }
 
@@ -576,6 +947,19 @@ public class TrackApiClient : MonoBehaviour
             yield break;
         }
 
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            if (LocalSqliteDatabaseService.SubmitResult(payload, currentUserId, out string err))
+            {
+                onSuccess?.Invoke();
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string json = JsonUtility.ToJson(payload);
         string url = $"{baseUrl.TrimEnd('/')}/api/results";
         using UnityWebRequest req = CreateJsonRequest(url, UnityWebRequest.kHttpVerbPOST, json, 5);
@@ -584,10 +968,25 @@ public class TrackApiClient : MonoBehaviour
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                if (LocalSqliteDatabaseService.SubmitResult(payload, currentUserId, out string err))
+                {
+                    onSuccess?.Invoke();
+                }
+                else
+                {
+                    onError?.Invoke(err);
+                }
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         onSuccess?.Invoke();
     }
 
@@ -598,6 +997,19 @@ public class TrackApiClient : MonoBehaviour
         Action<LeaderboardResponseDto> onSuccess,
         Action<string> onError)
     {
+        if (ShouldUseLocalSqliteDirectly())
+        {
+            if (LocalSqliteDatabaseService.GetLeaderboard(trackId, difficulty, limit, currentUserId, out LeaderboardResponseDto localResp, out string err))
+            {
+                onSuccess?.Invoke(localResp);
+            }
+            else
+            {
+                onError?.Invoke(err);
+            }
+            yield break;
+        }
+
         string url = $"{baseUrl.TrimEnd('/')}/api/results/leaderboard?trackId={trackId}&difficulty={UnityWebRequest.EscapeURL(difficulty ?? "")}&limit={limit}";
         using UnityWebRequest req = UnityWebRequest.Get(url);
         req.timeout = 4;
@@ -606,12 +1018,67 @@ public class TrackApiClient : MonoBehaviour
 
         if (req.result != UnityWebRequest.Result.Success)
         {
+            if (ShouldFallbackToSqlite(req))
+            {
+                ActivateLocalSqliteMode(FormatError(req));
+                if (LocalSqliteDatabaseService.GetLeaderboard(trackId, difficulty, limit, currentUserId, out LeaderboardResponseDto localResp, out string err))
+                {
+                    onSuccess?.Invoke(localResp);
+                }
+                else
+                {
+                    onError?.Invoke(err);
+                }
+                yield break;
+            }
+
             onError?.Invoke(FormatError(req));
             yield break;
         }
 
+        IsUsingLocalSqlite = false;
         LeaderboardResponseDto resp = JsonUtility.FromJson<LeaderboardResponseDto>(req.downloadHandler?.text);
         onSuccess?.Invoke(resp ?? new LeaderboardResponseDto { items = Array.Empty<LeaderboardEntryDto>() });
+    }
+
+    private static string TryResolveLocalAudioFile(string audioUrl)
+    {
+        if (string.IsNullOrWhiteSpace(audioUrl))
+        {
+            return null;
+        }
+
+        if (File.Exists(audioUrl))
+        {
+            return audioUrl;
+        }
+
+        string fileName = Path.GetFileName(audioUrl);
+        if (string.IsNullOrEmpty(fileName))
+        {
+            return null;
+        }
+
+        string relPath = audioUrl.TrimStart('/', '\\').Replace('/', Path.DirectorySeparatorChar);
+        string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? "";
+        string[] candidates =
+        {
+            Path.Combine(LocalSqliteDatabaseService.TracksDirectory, fileName),
+            Path.Combine(Application.streamingAssetsPath, "Api", "wwwroot", relPath),
+            Path.Combine(projectRoot, "Api", "wwwroot", relPath),
+            Path.Combine(projectRoot, "RhythmSort.Api", "wwwroot", relPath),
+            Path.Combine(Application.dataPath, fileName)
+        };
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (!string.IsNullOrEmpty(candidates[i]) && File.Exists(candidates[i]))
+            {
+                return candidates[i];
+            }
+        }
+
+        return null;
     }
 
     private void AttachAuthHeader(UnityWebRequest req)
